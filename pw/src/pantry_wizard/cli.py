@@ -107,7 +107,7 @@ def doctor(wb: Workbook) -> list[str]:
     return problems
 
 
-def run(args) -> None:
+def run(args) -> int | None:
     if args.cmd == "bootstrap":
         from . import credentials
         sheet = args.sheet or os.environ.get("PW_SHEET")
@@ -118,6 +118,13 @@ def run(args) -> None:
               "next": "The key is cached. You can restore the sheet to private now."
                       if found["source"] == "bootstrap" else "Already set up; nothing re-read."})
         return
+    if args.cmd == "keep-import":
+        # Arm the deadline before any sheet connection. An empty Keep list
+        # returns without opening the workbook.
+        from . import keep_import
+        backend = keep_import.command(args)
+        _log_op(args, backend)
+        return args.exit_code
     backend = _backend(args)
     wb = Workbook(backend, agent=args.agent)
     cmd = args.cmd
@@ -313,6 +320,13 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("bootstrap", help="read this agent's service-account key from the sheet's "
                                          "Accounts tab and cache it locally")
     s.add_argument("--force", action="store_true", help="re-read the sheet and overwrite the cached key")
+    s = sub.add_parser("keep-import", help="copy unchecked items from a Google Keep list onto the shopping list")
+    s.add_argument("--credentials", help="JSON file with email and master_token (or set PW_KEEP_CREDENTIALS)")
+    s.add_argument("--list", dest="keep_list", help="Keep note id or exact list title (or set PW_KEEP_LIST)")
+    s.add_argument("--by", help="person to record, already in Sources (or set PW_KEEP_BY)")
+    s.add_argument("--deadline", type=int, default=45, help="abort after this many seconds (default 45)")
+    s.add_argument("--json", action="store_true", help="print the result as JSON")
+    s.add_argument("--dry-run", action="store_true", help="read Keep and report; write and delete nothing")
     return p
 
 
@@ -320,11 +334,11 @@ def main(argv=None) -> int:
     args = parser().parse_args(argv)
     args.started = time.time()
     try:
-        run(args)
+        code = run(args)
     except PwError as e:
         print(f"pw: {e}", file=sys.stderr)
         return 1
-    return 0
+    return 0 if code is None else code
 
 
 if __name__ == "__main__":

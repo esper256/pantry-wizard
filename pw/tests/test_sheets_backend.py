@@ -233,6 +233,27 @@ class SheetsBackendTests(unittest.TestCase):
         wb.commit()
         self.assertEqual([r[0] for r in self.be.read(["Offers"])["Offers"]], ["product", "costco:9"])
 
+    def test_retry_sleep_stops_at_the_deadline(self):
+        import pantry_wizard.backend as backend
+        orig_sleep, orig_mono = backend.time.sleep, backend.time.monotonic
+        now = [100.0]
+        slept = []
+
+        def fake_sleep(seconds):
+            slept.append(seconds)
+            now[0] += seconds
+
+        backend.time.sleep = fake_sleep
+        backend.time.monotonic = lambda: now[0]
+        self.addCleanup(setattr, backend.time, "sleep", orig_sleep)
+        self.addCleanup(setattr, backend.time, "monotonic", orig_mono)
+        self.be.deadline = 103.0
+        for attempt in range(6):
+            if not self.be._pause(attempt):
+                break
+        self.assertLessEqual(sum(slept), 3)
+        self.assertGreater(sum(slept), 0)
+
     def test_a_missing_tab_reads_as_empty_and_a_wrong_version_refuses_to_write(self):
         del self.api.grids["Questions"]
         self.assertEqual(self.be.read(["Config", "Questions"])["Questions"], [])
