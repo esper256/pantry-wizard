@@ -41,11 +41,12 @@ class GList:
 
 
 class FakeKeep:
-    def __init__(self, lists, fail_syncs=0, alarm=False):
+    def __init__(self, lists, fail_syncs=0, alarm=False, alarm_sync=False):
         self.lists = list(lists)
         self.syncs = 0
         self.fail_syncs = fail_syncs
         self.alarm = alarm
+        self.alarm_sync = alarm_sync
 
     def get(self, node_id):
         if self.alarm:
@@ -60,6 +61,8 @@ class FakeKeep:
 
     def sync(self):
         self.syncs += 1
+        if self.alarm_sync:
+            os.kill(os.getpid(), signal.SIGALRM)
         if self.fail_syncs:
             self.fail_syncs -= 1
             for lst in self.lists:
@@ -264,8 +267,46 @@ class KeepImportTests(unittest.TestCase):
         blob = out.getvalue() + err.getvalue()
         self.assertEqual(code, 1)
         self.assertNotIn(TOKEN, blob)
-        self.assertIn("Keep login failed", blob)
+        self.assertIn("Keep import failed", blob)
         self.assertIn("[redacted]", blob)
+
+    def test_deadline_after_the_commit_exits_partial(self):
+        path = self.creds(0o600)
+        item = Item("1", "birthday candles")
+        keep = FakeKeep([GList("shop", "Shop", [item])], alarm_sync=True)
+        args = self.args(path)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            keep_import.command(args, keep=keep, workbook=self.wb)
+        blob = out.getvalue() + err.getvalue()
+        self.assertEqual(args.exit_code, 3)
+        self.assertIn(keep_import.CLEANUP_FAILED, blob)
+        self.assertNotIn(TOKEN, blob)
+        self.assertEqual([r["ref"] for r in rows(self.be, "List")], ["keep:1"])
+
+    def test_an_unexpected_error_does_not_leak_the_token(self):
+        path = self.creds(0o600)
+
+        class Boom(FakeKeep):
+            def get(self, node_id):
+                raise RuntimeError(f"parser blew up {TOKEN}")
+
+        def fake_connect(email, token):
+            return Boom([])
+
+        orig = keep_import.connect
+        keep_import.connect = fake_connect
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with redirect_stdout(out), redirect_stderr(err):
+                code = cli.main(["keep-import", "--credentials", path, "--list", "Shop", "--by", "alex"])
+        finally:
+            keep_import.connect = orig
+        blob = out.getvalue() + err.getvalue()
+        self.assertEqual(code, 1)
+        self.assertNotIn(TOKEN, blob)
+        self.assertNotIn("Traceback", blob)
+        self.assertIn("Keep import failed", blob)
 
     def test_deadline_before_the_commit_deletes_nothing(self):
         path = self.creds(0o600)
@@ -293,15 +334,12 @@ class KeepImportTests(unittest.TestCase):
                     return "ok"
 
         original = Requests.Session.request
-        keep_import._patch_requests(Requests)
-        try:
+        with keep_import._requests_timeout(Requests):
             got = Requests.Session().request("GET", "https://keep.example/changes")
             self.assertEqual((got, seen["timeout"]), ("ok", keep_import.KEEP_TIMEOUT))
             # An explicit timeout is left alone.
             Requests.Session().request("GET", "https://keep.example/changes", timeout=3)
             self.assertEqual(seen["timeout"], 3)
-        finally:
-            keep_import._restore_requests()
         self.assertIs(Requests.Session.request, original)
 
 
