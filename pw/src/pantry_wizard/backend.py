@@ -80,14 +80,18 @@ class SheetsBackend:
     itself; `pw doctor` on a copy of a sheet is the first real check.
     """
 
-    def __init__(self, spreadsheet_id: str, key_path: str | None = None, api=None, agent: str = "pw"):
+    def __init__(self, spreadsheet_id: str, key_path: str | None = None, api=None, agent: str = "pw",
+                 deadline: float | None = None):
         self.id = spreadsheet_id
         self.cred_source = "provided"
+        self.deadline = deadline  # monotonic time; retry sleeps stop there
         self.api = api or self._connect(key_path, agent)
         self.read_calls = 0
         self.write_calls = 0
 
     def _connect(self, key_path: str | None, agent: str):
+        import google_auth_httplib2
+        import httplib2
         from google.oauth2 import service_account  # imported here so tests need no Google packages
         from googleapiclient.discovery import build
 
@@ -100,7 +104,18 @@ class SheetsBackend:
         else:
             creds = service_account.Credentials.from_service_account_info(
                 found["info"], scopes=credentials.SCOPES)
-        return build("sheets", "v4", credentials=creds, cache_discovery=False).spreadsheets()
+        http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=10))
+        return build("sheets", "v4", http=http, cache_discovery=False).spreadsheets()
+
+    def _pause(self, attempt: int) -> bool:
+        """Sleep before a retry. Never sleep past ``deadline``."""
+        delay = 2 ** attempt
+        if self.deadline is not None:
+            delay = min(delay, self.deadline - time.monotonic())
+            if delay <= 0:
+                return False
+        time.sleep(delay)
+        return True
 
     def _run(self, request):
         for attempt in range(5):
@@ -109,7 +124,8 @@ class SheetsBackend:
             except Exception as e:  # googleapiclient.errors.HttpError
                 status = getattr(getattr(e, "resp", None), "status", None)
                 if status in (429, 500, 502, 503) and attempt < 4:
-                    time.sleep(2 ** attempt)
+                    if not self._pause(attempt):
+                        raise PwError("deadline exceeded before Google Sheets responded") from None
                     continue
                 raise
 
@@ -160,7 +176,8 @@ class SheetsBackend:
                 status = getattr(getattr(e, "resp", None), "status", None)
                 if status not in (429, 500, 502, 503) or attempt == 4:
                     raise
-                time.sleep(2 ** attempt)
+                if not self._pause(attempt):
+                    raise PwError("deadline exceeded before Google Sheets responded") from None
                 if any(r[:1] == rows[0][:1] for r in self._keys([tab])[tab]):
                     return
 

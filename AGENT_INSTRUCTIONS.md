@@ -26,6 +26,8 @@ pw bootstrap          # reads your key from the sheet and caches it locally
 
 `pw` caches the key under `~/.local/state/pantry-wizard` (set `PW_STATE_DIR` if that is not writable), and every later command uses the cache, so the sheet can go back to private. `pw doctor` reports `"credentials": "cache"` once this is done. Run `pw bootstrap --force` only to pick up a rotated key. You never see or print the key either way.
 
+Unchecked lines on a shared Google Keep list are brought in with `pw keep-import` (setup, what stays in Keep, and the exit codes are in the "Google Keep import" section of `pw/README.md`). Do not read or edit Keep yourself.
+
 ## When someone tells you something
 
 Decide which of these it is, then send one `pw apply` for the whole message.

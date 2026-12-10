@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 sheets = ["google-api-python-client>=2.100", "google-auth>=2.20"]
+keep = ["gkeepapi>=0.17.1"]
 
 [project.scripts]
 pw = "pantry_wizard.cli:main"
